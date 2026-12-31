@@ -1,0 +1,21 @@
+:root {
+  --color-bg: #FAF8F5;
+  --color-card: #FFFFFF;
+  --color-text: #24221F;
+  --color-text-secondary: #6F6A63;
+  --color-border: #E8E3DB;
+  --color-accent: #B8502F;
+  --color-accent-text: #FFFFFF;
+  --color-accent-secondary: #4F7A6A;
+}
+
+.dark {
+  --color-bg: #171614;
+  --color-card: #22201D;
+  --color-text: #F2EFEA;
+  --color-text-secondary: #A8A29A;
+  --color-border: #36332E;
+  --color-accent: #E58A66;
+  --color-accent-text: #171614;
+  --color-accent-secondary: #86B5A2;
+}
