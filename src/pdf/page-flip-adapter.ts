@@ -103,9 +103,14 @@ export class PageFlipAdapter {
 
     for (const p of targets) {
       if (this.destroyed) return;
-      if (this.renderedPages.has(p)) continue;
       const canvas = this.pageCanvases.get(p);
       if (!canvas) continue;
+      // A bounded cache may have cleared an evicted canvas. Re-render it
+      // even if the page was previously marked as rendered.
+      if (this.renderedPages.has(p) && canvas.width > 0 && canvas.height > 0) continue;
+      if (canvas.width === 0 || canvas.height === 0) {
+        this.renderedPages.delete(p);
+      }
       this.renderedPages.add(p);
       try {
         await this.renderer.renderIntoCanvas(

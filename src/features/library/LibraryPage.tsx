@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookPlus, Library } from 'lucide-react';
+import { BookPlus, Library, Search, X } from 'lucide-react';
 import {
   deleteBookCascade,
   listBooks,
@@ -20,6 +20,13 @@ export function LibraryPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [books, setBooks] = useState<Book[]>([]);
+  const [searchFilter, setSearchFilter] = useState(() => {
+    try {
+      return sessionStorage.getItem('sketchshelf_library_filter') ?? '';
+    } catch {
+      return '';
+    }
+  });
   const [isLoading, setIsLoading] = useState(true);
   const [importProgress, setImportProgress] = useState<{
     stage: string;
@@ -50,6 +57,32 @@ export function LibraryPage() {
   useEffect(() => {
     void loadBooks();
   }, [loadBooks]);
+
+  // Restore scroll position when returning from Reader
+  useEffect(() => {
+    if (isLoading) return;
+    try {
+      const savedY = sessionStorage.getItem('sketchshelf_library_scroll');
+      if (savedY) {
+        const y = Number.parseInt(savedY, 10);
+        if (!Number.isNaN(y) && y > 0) {
+          window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior });
+        }
+        sessionStorage.removeItem('sketchshelf_library_scroll');
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }, [isLoading]);
+
+  const handleFilterChange = (val: string) => {
+    setSearchFilter(val);
+    try {
+      sessionStorage.setItem('sketchshelf_library_filter', val);
+    } catch {
+      // Ignore
+    }
+  };
 
   const processUpload = async (file: File, allowDuplicate = false) => {
     setImportProgress({ stage: 'Memulai impor...', percent: 5 });
@@ -82,6 +115,12 @@ export function LibraryPage() {
   };
 
   const handleOpenBook = (book: Book) => {
+    try {
+      sessionStorage.setItem('sketchshelf_library_scroll', String(window.scrollY));
+      sessionStorage.setItem('sketchshelf_reader_origin', '/');
+    } catch {
+      // Ignore
+    }
     navigate(`/read/${book.id}`);
   };
 
@@ -132,6 +171,12 @@ export function LibraryPage() {
     }
   };
 
+  const filteredBooks = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return books;
+    return books.filter((b) => b.title.toLowerCase().includes(q));
+  }, [books, searchFilter]);
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4">
@@ -142,7 +187,29 @@ export function LibraryPage() {
           </p>
         </div>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-text-secondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchFilter}
+              onChange={(e) => handleFilterChange(e.target.value)}
+              placeholder="Filter rak buku..."
+              aria-label="Filter rak buku"
+              className="rounded-xl bg-card border border-border pl-9 pr-8 py-2 text-sm text-text placeholder:text-text-secondary/70 w-44 sm:w-56"
+            />
+            {searchFilter && (
+              <button
+                type="button"
+                onClick={() => handleFilterChange('')}
+                aria-label="Hapus filter"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-text-secondary hover:text-text"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -190,25 +257,31 @@ export function LibraryPage() {
             />
           ))}
         </div>
-      ) : books.length === 0 ? (
+      ) : filteredBooks.length === 0 ? (
         <div className="rounded-card bg-card border border-border p-8 text-center shadow-soft">
           <Library className="w-10 h-10 mx-auto text-text-secondary mb-3" />
-          <h2 className="font-semibold text-base">Rak buku masih kosong</h2>
+          <h2 className="font-semibold text-base">
+            {books.length === 0 ? 'Rak buku masih kosong' : 'Buku tidak ditemukan'}
+          </h2>
           <p className="text-sm text-text-secondary mt-1 mb-4">
-            Unggah file PDF pertama Anda untuk mulai membaca dan membuat selipan visual.
+            {books.length === 0
+              ? 'Unggah file PDF pertama Anda untuk mulai membaca dan membuat selipan visual.'
+              : 'Tidak ada judul buku yang cocok dengan filter pencarian Anda.'}
           </p>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-xl bg-accent text-accent-text px-4 py-2.5 text-sm font-semibold"
-          >
-            <BookPlus className="w-4 h-4" />
-            <span>Unggah PDF Pertama</span>
-          </button>
+          {books.length === 0 && (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-xl bg-accent text-accent-text px-4 py-2.5 text-sm font-semibold"
+            >
+              <BookPlus className="w-4 h-4" />
+              <span>Unggah PDF Pertama</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
-          {books.map((book) => (
+          {filteredBooks.map((book) => (
             <BookCard
               key={book.id}
               book={book}

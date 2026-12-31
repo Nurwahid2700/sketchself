@@ -8,8 +8,10 @@
 - **Rak Buku Personal**: Unggah file PDF dari perangkat, pembuatan sampul otomatis dari halaman pertama, ganti nama, hapus buku beserta relasinya, serta **Panduan Sketsa Dasar (12 halaman)** bawaan yang tersedia secara offline.
 - **Pembaca PDF Interaktif**: Animasi *page-flip* (`StPageFlip` + `PDF.js`), tata letak responsif (1 halaman di HP, 2 halaman berdampingan di layar lebar), *lazy rendering*, kontrol otomatis tersembunyi, mode gelap baca, zoom, pencarian teks lokal, lompat halaman, dan penyimpanan progres baca otomatis.
 - **Selipan Visual & Kanvas Gambar**: Menyelipkan gambar dari perangkat atau menggambar langsung di kanvas internal (kuas, penghapus, ketebalan, undo/redo, dukungan stylus *Pointer Events* dengan *pressure sensitivity*), palet warna dengan input HEX dan 8 warna terakhir serta palet kustom, indikator ujung kertas di tepi halaman, geser (*drag*), ubah ukuran, pindah halaman, dan hapus tanpa mengubah file PDF asli.
-- **Ruang Privat Tersembunyi**: Tidak memiliki tombol atau petunjuk di navigasi utama; diakses secara tersembunyi melalui kolom pencarian buku panduan bawaan. Mendukung galeri responsif, *viewer* layar penuh, folder, *multi-select*, unduh ulang, dan penguncian otomatis (idle 2 menit, `visibilitychange`, `pagehide`, atau tombol Kunci).
-- **Cadangan & Pemulihan (ZIP)**: Ekspor dan impor seluruh data (buku, progres, selipan, palet, pengaturan, dan data privat yang tetap terenkripsi) ke satu file `sketchshelf-backup-YYYY-MM-DD.zip`, dilengkapi informasi penggunaan dan *persistent storage*.
+- **Ruang Privat Tersembunyi**: Tidak memiliki tombol atau petunjuk di navigasi utama; diakses secara tersembunyi melalui kolom pencarian buku panduan bawaan. Mendukung galeri responsif, *viewer* layar penuh, folder, *multi-select*, unduh ulang, dialog konfirmasi sebelum keluar, dan penguncian otomatis (idle 2 menit, `visibilitychange`, `pagehide`, atau tombol Kunci).
+- **Manajer Upload Privat**: Menampilkan tahap, thumbnail, ukuran, persentase, status, pembatalan, kegagalan, dan percobaan ulang untuk setiap file. Penyimpanan dan pemindahan folder menggunakan transaksi IndexedDB yang konsisten.
+- **Cadangan & Pemulihan (ZIP)**: Ekspor dan impor seluruh data (buku, progres, selipan, palet, pengaturan, dan data privat yang tetap terenkripsi) ke satu file `sketchshelf-backup-YYYY-MM-DD.zip`, dilengkapi informasi penggunaan origin, estimasi kuota, rincian data, status backup terakhir, dan *persistent storage*. 
+- **Welcome & Branding**: Welcome screen hanya ditampilkan saat first launch, dengan logo dan ilustrasi seni lokal yang terintegrasi dengan PWA/offline assets.
 
 ## Teknologi
 
@@ -81,6 +83,10 @@
 2. Pada bagian **Cadangan & Pemulihan**, klik **Ekspor Cadangan (.zip)** untuk mengunduh file `sketchshelf-backup-YYYY-MM-DD.zip`.
 3. Untuk memulihkan di perangkat yang sama atau perangkat baru, klik **Impor Cadangan**, pilih file `.zip`, lalu pilih strategi **Ganti seluruh data saat ini** atau **Gabungkan dengan data saat ini**.
 4. Data privat di dalam file cadangan tetap terenkripsi dan hanya dapat dibuka menggunakan password yang sama.
+
+## Evaluasi Migrasi Flutter
+
+Migrasi ke Flutter tidak direkomendasikan untuk tahap ini. Stack React PWA sudah memenuhi kebutuhan PDF.js, page flip, stylus Pointer Events, mode offline, IndexedDB/Dexie, Web Crypto, transisi foto, dan desain responsif dengan biaya migrasi yang besar. Pembangunan ulang dapat mengulang pembaca PDF, database, enkripsi, PWA, dan pengujian lintas platform; karena itu proyek tetap menggunakan React PWA.
 
 ## Peringatan Penting Penyimpanan & Keamanan
 

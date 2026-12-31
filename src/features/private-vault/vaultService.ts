@@ -9,6 +9,7 @@ import {
 } from '@/crypto/encryption';
 import { CRYPTO_VERSION, VAULT_CHUNK_SIZE } from '@/crypto/crypto-types';
 import {
+  deleteVaultFolderCascade,
   deleteVaultFolderSafe,
   deleteVaultItems,
   getVaultItem,
@@ -33,16 +34,27 @@ import type {
 const MAX_VAULT_FILE_SIZE = 100 * 1024 * 1024; // 100 MB
 
 async function createImageThumbnail(
-  file: Blob
+  file: Blob,
+  signal?: AbortSignal
 ): Promise<{ thumbBlob: Blob; width?: number; height?: number } | null> {
   if (typeof document === 'undefined' || !file.type.startsWith('image/')) {
     return null;
   }
 
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
     const url = URL.createObjectURL(file);
     const img = new Image();
+    const abortHandler = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    signal?.addEventListener('abort', abortHandler, { once: true });
     img.onload = () => {
+      signal?.removeEventListener('abort', abortHandler);
       try {
         const maxDim = 320;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
@@ -78,6 +90,7 @@ async function createImageThumbnail(
       }
     };
     img.onerror = () => {
+      signal?.removeEventListener('abort', abortHandler);
       URL.revokeObjectURL(url);
       resolve(null);
     };
@@ -182,6 +195,13 @@ export async function deleteVaultFolder(
   await deleteVaultFolderSafe(folderId, database);
 }
 
+export async function deleteVaultFolderWithContents(
+  folderId: string,
+  database: SketchShelfDatabase = db
+): Promise<{ deletedFolders: number; deletedItems: number }> {
+  return deleteVaultFolderCascade(folderId, database);
+}
+
 export async function listDecryptedVaultItems(
   folderId: string | null,
   dek: CryptoKey,
@@ -222,21 +242,50 @@ export async function listDecryptedVaultItems(
   return result;
 }
 
+export type VaultUploadStage =
+  | 'waiting'
+  | 'reading'
+  | 'processing'
+  | 'encrypting'
+  | 'saving'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface VaultUploadCallbacks {
+  signal?: AbortSignal;
+  onStage?: (stage: VaultUploadStage, progress: number) => void;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Upload dibatalkan oleh pengguna.', 'AbortError');
+  }
+}
+
 export async function uploadEncryptedVaultFile(
   file: File | Blob,
   fileName: string,
   folderId: string | null,
   dek: CryptoKey,
-  database: SketchShelfDatabase = db
+  database: SketchShelfDatabase = db,
+  callbacks?: VaultUploadCallbacks
 ): Promise<VaultItem> {
   if (file.size > MAX_VAULT_FILE_SIZE) {
     throw new Error('Ukuran file melebihi batas 100 MB untuk ruang privat.');
   }
 
+  const signal = callbacks?.signal;
+  throwIfAborted(signal);
+
   const id = createUuid();
   const now = Date.now();
-  const thumbInfo = await createImageThumbnail(file);
 
+  callbacks?.onStage?.('reading', 10);
+  const thumbInfo = await createImageThumbnail(file, signal);
+  throwIfAborted(signal);
+
+  callbacks?.onStage?.('processing', 30);
   const metadata: DecryptedVaultItemMetadata = {
     name: fileName.trim() || 'file-tanpa-nama',
     mimeType: file.type || 'application/octet-stream',
@@ -246,11 +295,13 @@ export async function uploadEncryptedVaultFile(
     createdAt: now,
   };
 
+  callbacks?.onStage?.('encrypting', 50);
   const encryptedMetadata = await encryptString(
     JSON.stringify(metadata),
     dek,
     `vault-item-meta:v1:${id}`
   );
+  throwIfAborted(signal);
 
   const encryptedContent = await encryptBlobChunked(
     file,
@@ -258,6 +309,7 @@ export async function uploadEncryptedVaultFile(
     id,
     VAULT_CHUNK_SIZE
   );
+  throwIfAborted(signal);
 
   let encryptedThumbnail: EncryptedBinaryChunk | null = null;
   if (thumbInfo?.thumbBlob) {
@@ -268,7 +320,9 @@ export async function uploadEncryptedVaultFile(
       `vault-item-thumb:v1:${id}`
     );
   }
+  throwIfAborted(signal);
 
+  callbacks?.onStage?.('saving', 85);
   const item: VaultItem = {
     id,
     folderId,
@@ -280,7 +334,20 @@ export async function uploadEncryptedVaultFile(
     updatedAt: now,
   };
 
-  await saveVaultItem(item, database);
+  await database.transaction(
+    'rw',
+    [database.vaultFolders, database.vaultItems],
+    async () => {
+      if (folderId !== null) {
+        const targetFolder = await database.vaultFolders.get(folderId);
+        if (!targetFolder) {
+          throw new Error('Folder tujuan tidak ditemukan.');
+        }
+      }
+      await saveVaultItem(item, database);
+    }
+  );
+  callbacks?.onStage?.('completed', 100);
   return item;
 }
 

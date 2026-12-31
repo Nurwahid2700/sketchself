@@ -11,12 +11,13 @@ export default defineConfig({
       includeAssets: [
         'icons/*.png',
         'icons/*.svg',
+        'images/*.jpg',
         'fonts/*.woff2',
         'offline.html',
       ],
       manifest: false, // Using public/manifest.webmanifest
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,mjs}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff2,mjs}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],

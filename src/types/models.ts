@@ -55,6 +55,7 @@ export interface AppSettings {
   theme: ThemeMode;
   onboardingCompleted: boolean;
   storagePersistenceRequested: boolean;
+  lastBackupAt?: number;
   recentColors: string[];
   updatedAt: number;
 }

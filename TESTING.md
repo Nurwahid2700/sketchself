@@ -26,6 +26,10 @@
 | E2E-E | Ekspor backup, hapus/reset, impor backup, buka vault | E2E | Alur E |
 | E2E-F | Mode offline (Service Worker + IndexedDB) | E2E | Alur F |
 
-## 3. Prinsip Keamanan Pengujian
+## 3. Cakupan Stabilization Regression
+
+Cakupan akhir mencakup navigasi kembali PDF dan progres baca, Android/History Back Private Vault beserta dialog konfirmasi, idle lock dan lock event, pembuatan/migrasi/penghapusan folder, upload tunggal dan banyak file, pembatalan upload, reload galeri, transisi foto, onboarding first-launch, storage breakdown, mode offline, serta layout desktop/mobile.
+
+## 4. Prinsip Keamanan Pengujian
 - Jangan menggunakan password nyata atau rahasia produksi dalam fixture test.
 - Pastikan tidak ada log yang mencetak password, DEK, atau teks pencarian sensitif.

@@ -1,16 +1,18 @@
 import { useState, type FormEvent } from 'react';
-import { AlertTriangle, Eye, EyeOff, Lock } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Eye, EyeOff, Lock } from 'lucide-react';
 import { createVaultConfigFromPassword } from '@/crypto/key-derivation';
 import { saveVaultConfig } from '@/db/repositories/vaultRepository';
 import { markOnboardingCompleted } from '@/db/repositories/settingsRepository';
 import { ensureDummyBookExists } from '@/pdf/dummy-book';
 import { validatePasswordSetup } from '@/lib/validation';
+import { SketchShelfLogo } from '@/components/ui/SketchShelfLogo';
 
 interface OnboardingPageProps {
   onComplete: () => void;
 }
 
 export function OnboardingPage({ onComplete }: OnboardingPageProps) {
+  const [step, setStep] = useState<'welcome' | 'password'>('welcome');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -48,6 +50,52 @@ export function OnboardingPage({ onComplete }: OnboardingPageProps) {
     }
   };
 
+  if (step === 'welcome') {
+    return (
+      <div className="min-h-dvh bg-bg text-text flex items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-3xl rounded-card bg-card border border-border overflow-hidden shadow-soft-lg grid md:grid-cols-2">
+          <div className="bg-bg flex items-center justify-center p-6 sm:p-8 border-b md:border-b-0 md:border-r border-border">
+            <img
+              src="/images/welcome-illustration.jpg"
+              alt="Ilustrasi karakter seniman membawa sketchbook di studio SketchShelf"
+              className="w-full max-w-[280px] aspect-square object-cover rounded-card shadow-soft"
+            />
+          </div>
+
+          <div className="p-6 sm:p-8 flex flex-col justify-center space-y-5">
+            <div className="flex items-center gap-3">
+              <SketchShelfLogo size={42} className="shrink-0" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-accent-secondary">
+                Digital Art Learning Workspace
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight leading-tight">
+                Selamat Datang di SketchShelf
+              </h1>
+              <p className="text-sm text-text-secondary leading-relaxed">
+                Ruang belajar digital art personal yang tenang dan offline-first.
+                Baca modul PDF dengan sensasi membuka buku, selipkan catatan
+                sketsa visual tanpa merusak dokumen asli, dan simpan koleksi
+                Anda secara lokal di perangkat ini.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setStep('password')}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-accent text-accent-text font-semibold py-3 px-5 text-sm hover:opacity-95 transition-opacity"
+            >
+              <span>Mulai Sekarang</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-dvh bg-bg text-text flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md rounded-card bg-card border border-border p-6 sm:p-8 shadow-soft">
@@ -57,10 +105,10 @@ export function OnboardingPage({ onComplete }: OnboardingPageProps) {
           </div>
           <div>
             <h1 className="text-xl font-bold leading-tight">
-              Selamat Datang di SketchShelf
+              Amankan Ruang Kerja Lokal
             </h1>
             <p className="text-xs text-text-secondary mt-0.5">
-              Ruang belajar digital art lokal di perangkat Anda
+              Langkah awal sebelum membuka rak buku
             </p>
           </div>
         </div>

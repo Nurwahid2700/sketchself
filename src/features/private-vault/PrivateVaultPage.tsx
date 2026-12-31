@@ -32,6 +32,7 @@ import {
   createEncryptedVaultFolder,
   decryptVaultItemBlob,
   deleteVaultFolder,
+  deleteVaultFolderWithContents,
   deleteVaultItemsById,
   listDecryptedVaultFolders,
   listDecryptedVaultItems,
@@ -40,8 +41,12 @@ import {
   renameEncryptedVaultItem,
   uploadEncryptedVaultFile,
 } from '@/features/private-vault/vaultService';
+import {
+  UploadManagerPanel,
+  type UploadTaskItem,
+} from '@/features/private-vault/UploadManagerPanel';
 import { useIdleLock } from '@/hooks/useIdleLock';
-import { formatBytes, formatDateId } from '@/lib/format';
+import { createUuid, formatBytes, formatDateId } from '@/lib/format';
 import { Dialog } from '@/components/ui/Dialog';
 import { useToast } from '@/components/feedback/Toast';
 import type {
@@ -49,6 +54,21 @@ import type {
   DecryptedVaultItem,
   DecryptedVaultItemMetadata,
 } from '@/types/models';
+
+function preloadViewerImage(url: string): Promise<void> {
+  return new Promise((resolve) => {
+    const image = new Image();
+    const finish = () => resolve();
+    image.onload = finish;
+    image.onerror = finish;
+    image.src = url;
+    if (typeof image.decode === 'function') {
+      void image.decode().then(finish, finish);
+    } else if (image.complete) {
+      finish();
+    }
+  });
+}
 
 export function PrivateVaultPage() {
   const navigate = useNavigate();
@@ -61,9 +81,17 @@ export function PrivateVaultPage() {
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
+  // Upload manager state
+  const [uploadTasks, setUploadTasks] = useState<UploadTaskItem[]>([]);
+  const isUploadingRef = useRef(false);
+
   // Multi-select
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  // Exit confirmation dialog (intercepts back navigation & hardware Back)
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const allowNavigationRef = useRef(false);
 
   // Folder dialogs
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
@@ -71,6 +99,7 @@ export function PrivateVaultPage() {
   const [editingFolder, setEditingFolder] = useState<DecryptedVaultFolder | null>(null);
   const [deleteFolderTarget, setDeleteFolderTarget] =
     useState<DecryptedVaultFolder | null>(null);
+  const [deleteFolderCascadeConfirm, setDeleteFolderCascadeConfirm] = useState(false);
 
   // Item dialogs
   const [renameItemTarget, setRenameItemTarget] = useState<DecryptedVaultItem | null>(null);
@@ -79,27 +108,49 @@ export function PrivateVaultPage() {
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
   const [moveTargetFolderId, setMoveTargetFolderId] = useState<string | null>(null);
 
-  // Fullscreen Viewer
+  // Fullscreen Viewer with smooth CSS transitions & decoded image cache
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [viewerBlobUrl, setViewerBlobUrl] = useState<string | null>(null);
   const [viewerMeta, setViewerMeta] = useState<DecryptedVaultItemMetadata | null>(null);
   const [viewerZoom, setViewerZoom] = useState(1);
+  const [viewerVisible, setViewerVisible] = useState(false);
+  const [viewerSlideKey, setViewerSlideKey] = useState(0);
+  const [viewerPreviousUrl, setViewerPreviousUrl] = useState<string | null>(null);
+  const [viewerPhotoTransitioning, setViewerPhotoTransitioning] = useState(false);
 
   const itemsRef = useRef<DecryptedVaultItem[]>([]);
   itemsRef.current = items;
-  const viewerUrlRef = useRef<string | null>(null);
-  viewerUrlRef.current = viewerBlobUrl;
+  const viewerCacheRef = useRef(new Map<string, { url: string; metadata: DecryptedVaultItemMetadata }>());
+  const viewerProtectedUrlsRef = useRef(new Set<string>());
+  viewerProtectedUrlsRef.current = new Set(
+    [viewerBlobUrl, viewerPreviousUrl].filter((url): url is string => url !== null)
+  );
+  const viewerRequestRef = useRef(0);
+  const viewerTransitionTimerRef = useRef<number | null>(null);
+  const viewerTransitionFrameRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
+  const lifecycleRef = useRef(0);
+  const currentFolderIdRef = useRef<string | null>(currentFolderId);
+  currentFolderIdRef.current = currentFolderId;
 
   const revokeAllUrls = useCallback(() => {
+    if (viewerTransitionTimerRef.current !== null) {
+      window.clearTimeout(viewerTransitionTimerRef.current);
+      viewerTransitionTimerRef.current = null;
+    }
+    if (viewerTransitionFrameRef.current !== null) {
+      window.cancelAnimationFrame(viewerTransitionFrameRef.current);
+      viewerTransitionFrameRef.current = null;
+    }
     for (const item of itemsRef.current) {
       if (item.thumbnailUrl) {
         URL.revokeObjectURL(item.thumbnailUrl);
       }
     }
-    if (viewerUrlRef.current) {
-      URL.revokeObjectURL(viewerUrlRef.current);
-      viewerUrlRef.current = null;
+    for (const entry of viewerCacheRef.current.values()) {
+      URL.revokeObjectURL(entry.url);
     }
+    viewerCacheRef.current.clear();
   }, []);
 
   const handleLockAndClear = useCallback(
@@ -112,17 +163,43 @@ export function PrivateVaultPage() {
       setViewerIndex(null);
       setViewerBlobUrl(null);
       setViewerMeta(null);
+      setViewerVisible(false);
+      setViewerPreviousUrl(null);
+      setViewerPhotoTransitioning(false);
+      setExitConfirmOpen(false);
       vaultSession.lock();
       setUnlocked(false);
       if (redirectHome) {
+        allowNavigationRef.current = true;
         navigate('/', { replace: true });
       }
     },
     [navigate, revokeAllUrls]
   );
 
+  // Intercept browser / Android hardware Back button while Vault is unlocked
+  useEffect(() => {
+    if (!unlocked) return;
+
+    if (window.history.state?.vaultGuard !== true) {
+      window.history.pushState({ vaultGuard: true }, '');
+    }
+    const handlePopState = () => {
+      if (allowNavigationRef.current) return;
+      // Re-push guard state so page stays in Vault while confirmation dialog is open
+      window.history.pushState({ vaultGuard: true }, '');
+      setExitConfirmOpen(true);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [unlocked]);
+
   // Lock on unmount or session lock event
   useEffect(() => {
+    const lifecycle = ++lifecycleRef.current;
     const unsub = vaultSession.subscribeLock(() => {
       revokeAllUrls();
       setFolders([]);
@@ -130,45 +207,72 @@ export function PrivateVaultPage() {
       setViewerIndex(null);
       setViewerBlobUrl(null);
       setViewerMeta(null);
+      setViewerVisible(false);
+      setViewerPreviousUrl(null);
+      setViewerPhotoTransitioning(false);
       setUnlocked(false);
     });
     return () => {
       unsub();
+      loadSeqRef.current += 1;
       revokeAllUrls();
-      vaultSession.lock();
+      // StrictMode remounts effects in development; only lock if the component truly unmounted.
+      queueMicrotask(() => {
+        // The ref distinguishes the StrictMode cleanup from a real route unmount.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        if (lifecycleRef.current === lifecycle) {
+          vaultSession.lock();
+        }
+      });
     };
   }, [revokeAllUrls]);
 
   // Idle 2-minute + visibilitychange + pagehide auto-lock
   useIdleLock(unlocked, () => handleLockAndClear(false));
 
-  const loadVaultContents = useCallback(async () => {
-    const dek = vaultSession.getDek();
-    if (!dek) {
-      setUnlocked(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      revokeAllUrls();
-      const [loadedFolders, loadedItems] = await Promise.all([
-        listDecryptedVaultFolders(dek),
-        listDecryptedVaultItems(currentFolderId, dek),
-      ]);
-      setFolders(loadedFolders);
-      setItems(loadedItems);
-    } catch {
-      showToast('Gagal mendekripsi data ruang privat.', 'error');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentFolderId, revokeAllUrls, showToast]);
+  // Race-condition-safe gallery loader using monotonic sequence counter
+  const loadVaultContents = useCallback(
+    async (targetFolderId: string | null = currentFolderIdRef.current) => {
+      const dek = vaultSession.getDek();
+      if (!dek) {
+        setUnlocked(false);
+        return;
+      }
+      const seq = ++loadSeqRef.current;
+      setIsLoading(true);
+      try {
+        const [loadedFolders, loadedItems] = await Promise.all([
+          listDecryptedVaultFolders(dek),
+          listDecryptedVaultItems(targetFolderId, dek),
+        ]);
+        // Discard stale responses if user switched folders rapidly
+        if (seq !== loadSeqRef.current || targetFolderId !== currentFolderIdRef.current) {
+          for (const it of loadedItems) {
+            if (it.thumbnailUrl) URL.revokeObjectURL(it.thumbnailUrl);
+          }
+          return;
+        }
+        revokeAllUrls();
+        setFolders(loadedFolders);
+        setItems(loadedItems);
+      } catch {
+        if (seq === loadSeqRef.current) {
+          showToast('Gagal mendekripsi data ruang privat.', 'error');
+        }
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [revokeAllUrls, showToast]
+  );
 
   useEffect(() => {
     if (unlocked) {
-      void loadVaultContents();
+      void loadVaultContents(currentFolderId);
     }
-  }, [unlocked, loadVaultContents]);
+  }, [unlocked, currentFolderId, loadVaultContents]);
 
   const childFolders = useMemo(
     () => folders.filter((f) => f.parentId === currentFolderId),
@@ -180,27 +284,120 @@ export function PrivateVaultPage() {
     [folders, currentFolderId]
   );
 
+  const runSingleUploadTask = useCallback(
+    async (task: UploadTaskItem, dek: CryptoKey): Promise<boolean> => {
+      const updateTask = (patch: Partial<UploadTaskItem>) => {
+        setUploadTasks((prev) =>
+          prev.map((t) => (t.id === task.id ? { ...t, ...patch } : t))
+        );
+      };
+
+      try {
+        await uploadEncryptedVaultFile(
+          task.file,
+          task.file.name,
+          task.targetFolderId,
+          dek,
+          undefined,
+          {
+            signal: task.controller.signal,
+            onStage: (stage, progress) => updateTask({ stage, progress }),
+          }
+        );
+        updateTask({ stage: 'completed', progress: 100, error: null });
+        return true;
+      } catch (err) {
+        const isAbort =
+          err instanceof DOMException && err.name === 'AbortError';
+        if (isAbort) {
+          updateTask({ stage: 'cancelled', error: null });
+        } else {
+          updateTask({
+            stage: 'failed',
+            error:
+              err instanceof Error
+                ? err.message
+                : `Gagal mengenkripsi ${task.file.name}.`,
+          });
+        }
+        return false;
+      }
+    },
+    []
+  );
+
   const handleUploadFiles = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
     const dek = vaultSession.getDek();
     if (!dek || files.length === 0) return;
+    if (isUploadingRef.current) {
+      showToast('Proses upload sebelumnya masih berjalan.', 'info');
+      return;
+    }
 
-    let uploaded = 0;
-    for (const file of files) {
-      try {
-        await uploadEncryptedVaultFile(file, file.name, currentFolderId, dek);
-        uploaded += 1;
-      } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : `Gagal mengenkripsi ${file.name}.`,
-          'error'
-        );
+    // Lock target folder ID at upload start so folder never drifts
+    const pinnedFolderId = currentFolderId;
+    const newTasks: UploadTaskItem[] = files.map((file) => ({
+      id: createUuid(),
+      file,
+      targetFolderId: pinnedFolderId,
+      stage: 'waiting',
+      progress: 0,
+      error: null,
+      controller: new AbortController(),
+    }));
+
+    setUploadTasks((prev) => [...newTasks, ...prev]);
+    isUploadingRef.current = true;
+    let successCount = 0;
+
+    try {
+      for (const task of newTasks) {
+        if (task.controller.signal.aborted) continue;
+        const ok = await runSingleUploadTask(task, dek);
+        if (ok) successCount += 1;
+      }
+    } finally {
+      isUploadingRef.current = false;
+    }
+
+    if (successCount > 0) {
+      showToast(`${successCount} file terenkripsi disimpan.`, 'success');
+      if (currentFolderIdRef.current === pinnedFolderId) {
+        await loadVaultContents(pinnedFolderId);
       }
     }
-    if (uploaded > 0) {
-      showToast(`${uploaded} file terenkripsi disimpan.`, 'success');
-      await loadVaultContents();
+  };
+
+  const handleCancelUpload = (taskId: string) => {
+    setUploadTasks((prev) =>
+      prev.map((t) => {
+        if (t.id !== taskId) return t;
+        t.controller.abort();
+        return { ...t, stage: 'cancelled' };
+      })
+    );
+  };
+
+  const handleRetryUpload = async (taskId: string) => {
+    const dek = vaultSession.getDek();
+    const target = uploadTasks.find((t) => t.id === taskId);
+    if (!dek || !target) return;
+
+    const refreshedTask: UploadTaskItem = {
+      ...target,
+      stage: 'waiting',
+      progress: 0,
+      error: null,
+      controller: new AbortController(),
+    };
+    setUploadTasks((prev) =>
+      prev.map((t) => (t.id === taskId ? refreshedTask : t))
+    );
+    const ok = await runSingleUploadTask(refreshedTask, dek);
+    if (ok && currentFolderIdRef.current === refreshedTask.targetFolderId) {
+      await loadVaultContents(refreshedTask.targetFolderId);
     }
   };
 
@@ -210,33 +407,94 @@ export function PrivateVaultPage() {
       const dek = vaultSession.getDek();
       if (!target || !dek) return;
 
-      if (viewerUrlRef.current) {
-        URL.revokeObjectURL(viewerUrlRef.current);
-        viewerUrlRef.current = null;
-      }
+      const requestId = ++viewerRequestRef.current;
 
       try {
-        const { blob, metadata } = await decryptVaultItemBlob(target.id, dek);
-        const url = URL.createObjectURL(blob);
-        setViewerBlobUrl(url);
-        setViewerMeta(metadata);
+        let cached = viewerCacheRef.current.get(target.id);
+        if (!cached) {
+          const { blob, metadata } = await decryptVaultItemBlob(target.id, dek);
+          if (requestId !== viewerRequestRef.current || !vaultSession.isUnlocked()) return;
+          const url = URL.createObjectURL(blob);
+          if (viewerCacheRef.current.size >= 8) {
+            const evictionCandidate = Array.from(viewerCacheRef.current.entries()).find(
+              ([, entry]) => !viewerProtectedUrlsRef.current.has(entry.url)
+            );
+            if (evictionCandidate) {
+              const [oldestId, oldEntry] = evictionCandidate;
+              URL.revokeObjectURL(oldEntry.url);
+              viewerCacheRef.current.delete(oldestId);
+            }
+          }
+          cached = { url, metadata };
+          viewerCacheRef.current.set(target.id, cached);
+        }
+
+        if (cached.metadata.mimeType.startsWith('image/')) {
+          await preloadViewerImage(cached.url);
+        }
+        if (requestId !== viewerRequestRef.current || !vaultSession.isUnlocked()) return;
+
+        viewerCacheRef.current.delete(target.id);
+        viewerCacheRef.current.set(target.id, cached);
+        const previousUrl =
+          viewerMeta?.mimeType.startsWith('image/') &&
+          cached.metadata.mimeType.startsWith('image/') &&
+          viewerBlobUrl !== cached.url
+            ? viewerBlobUrl
+            : null;
+        if (viewerTransitionTimerRef.current !== null) {
+          window.clearTimeout(viewerTransitionTimerRef.current);
+        }
+        if (viewerTransitionFrameRef.current !== null) {
+          window.cancelAnimationFrame(viewerTransitionFrameRef.current);
+          viewerTransitionFrameRef.current = null;
+        }
+        setViewerPreviousUrl(previousUrl);
+        setViewerPhotoTransitioning(false);
+        setViewerBlobUrl(cached.metadata.mimeType.startsWith('image/') ? cached.url : null);
+        setViewerMeta(cached.metadata);
         setViewerZoom(1);
         setViewerIndex(index);
+        setViewerSlideKey((k) => k + 1);
+        if (previousUrl) {
+          viewerTransitionFrameRef.current = window.requestAnimationFrame(() => {
+            viewerTransitionFrameRef.current = window.requestAnimationFrame(() => {
+              viewerTransitionFrameRef.current = null;
+              setViewerPhotoTransitioning(true);
+              viewerTransitionTimerRef.current = window.setTimeout(() => {
+                viewerTransitionTimerRef.current = null;
+                setViewerPreviousUrl(null);
+                setViewerPhotoTransitioning(false);
+              }, 180);
+            });
+          });
+        }
+        requestAnimationFrame(() => setViewerVisible(true));
       } catch {
         showToast('Gagal membuka item terenkripsi.', 'error');
       }
     },
-    [items, showToast]
+    [items, showToast, viewerBlobUrl, viewerMeta]
   );
 
   const closeViewer = useCallback(() => {
-    if (viewerUrlRef.current) {
-      URL.revokeObjectURL(viewerUrlRef.current);
-      viewerUrlRef.current = null;
+    viewerRequestRef.current += 1;
+    if (viewerTransitionTimerRef.current !== null) {
+      window.clearTimeout(viewerTransitionTimerRef.current);
+      viewerTransitionTimerRef.current = null;
     }
-    setViewerBlobUrl(null);
-    setViewerMeta(null);
-    setViewerIndex(null);
+    if (viewerTransitionFrameRef.current !== null) {
+      window.cancelAnimationFrame(viewerTransitionFrameRef.current);
+      viewerTransitionFrameRef.current = null;
+    }
+    setViewerVisible(false);
+    setViewerPreviousUrl(null);
+    setViewerPhotoTransitioning(false);
+    window.setTimeout(() => {
+      setViewerBlobUrl(null);
+      setViewerMeta(null);
+      setViewerIndex(null);
+    }, 180);
   }, []);
 
   const handleDownloadItem = async (item: DecryptedVaultItem) => {
@@ -271,7 +529,7 @@ export function PrivateVaultPage() {
       setFolderDialogOpen(false);
       setEditingFolder(null);
       setFolderNameInput('');
-      await loadVaultContents();
+      await loadVaultContents(currentFolderId);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Gagal menyimpan folder.',
@@ -280,15 +538,49 @@ export function PrivateVaultPage() {
     }
   };
 
-  const handleConfirmDeleteFolder = async () => {
+  const handleMoveFolderContentsAndDelete = async () => {
     if (!deleteFolderTarget) return;
-    await deleteVaultFolder(deleteFolderTarget.id);
-    if (currentFolderId === deleteFolderTarget.id) {
-      setCurrentFolderId(deleteFolderTarget.parentId);
+    try {
+      await deleteVaultFolder(deleteFolderTarget.id);
+      const targetParentId = deleteFolderTarget.parentId;
+      if (currentFolderId === deleteFolderTarget.id) {
+        setCurrentFolderId(targetParentId);
+      }
+      setDeleteFolderTarget(null);
+      setDeleteFolderCascadeConfirm(false);
+      showToast('Folder dihapus dan isinya dipindahkan ke folder sebelumnya.', 'success');
+      await loadVaultContents(
+        currentFolderId === deleteFolderTarget.id
+          ? targetParentId
+          : currentFolderIdRef.current
+      );
+    } catch {
+      showToast('Gagal menghapus folder. Data tetap aman.', 'error');
     }
-    setDeleteFolderTarget(null);
-    showToast('Folder dihapus dan item dipindahkan dengan aman.', 'success');
-    await loadVaultContents();
+  };
+
+  const handleDeleteFolderPermanentCascade = async () => {
+    if (!deleteFolderTarget) return;
+    try {
+      const res = await deleteVaultFolderWithContents(deleteFolderTarget.id);
+      const targetParentId = deleteFolderTarget.parentId;
+      if (currentFolderId === deleteFolderTarget.id) {
+        setCurrentFolderId(targetParentId);
+      }
+      setDeleteFolderTarget(null);
+      setDeleteFolderCascadeConfirm(false);
+      showToast(
+        `Folder dan ${res.deletedItems} item di dalamnya dihapus permanen.`,
+        'success'
+      );
+      await loadVaultContents(
+        currentFolderId === deleteFolderTarget.id
+          ? targetParentId
+          : currentFolderIdRef.current
+      );
+    } catch {
+      showToast('Gagal menghapus folder beserta isinya. Data tetap aman.', 'error');
+    }
   };
 
   const handleConfirmRenameItem = async () => {
@@ -299,7 +591,7 @@ export function PrivateVaultPage() {
       setRenameItemTarget(null);
       setRenameItemInput('');
       showToast('Nama item diperbarui.', 'success');
-      await loadVaultContents();
+      await loadVaultContents(currentFolderId);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Gagal mengganti nama.',
@@ -316,7 +608,7 @@ export function PrivateVaultPage() {
     setSelectMode(false);
     closeViewer();
     showToast('Item dihapus permanen.', 'success');
-    await loadVaultContents();
+    await loadVaultContents(currentFolderId);
   };
 
   const handleConfirmMoveItems = async () => {
@@ -326,10 +618,9 @@ export function PrivateVaultPage() {
     setSelectedIds([]);
     setSelectMode(false);
     showToast('Item berhasil dipindahkan.', 'success');
-    await loadVaultContents();
+    await loadVaultContents(currentFolderId);
   };
 
-  // Locked state: neutral screen with zero private data leakage
   if (!unlocked) {
     return (
       <div className="min-h-dvh bg-bg text-text flex items-center justify-center p-6">
@@ -365,7 +656,6 @@ export function PrivateVaultPage() {
 
   return (
     <div className="min-h-dvh bg-bg text-text">
-      {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-card/95 backdrop-blur border-b border-border px-4 sm:px-6 py-3">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -375,10 +665,10 @@ export function PrivateVaultPage() {
                 if (currentFolder) {
                   setCurrentFolderId(currentFolder.parentId);
                 } else {
-                  handleLockAndClear(true);
+                  setExitConfirmOpen(true);
                 }
               }}
-              aria-label={currentFolder ? 'Naik ke folder induk' : 'Kunci dan keluar'}
+              aria-label={currentFolder ? 'Naik ke folder induk' : 'Keluar dari Ruang Privasi'}
               className="p-2 rounded-xl hover:bg-bg text-text"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -442,7 +732,7 @@ export function PrivateVaultPage() {
             </button>
             <button
               type="button"
-              onClick={() => handleLockAndClear(true)}
+              onClick={() => setExitConfirmOpen(true)}
               aria-label="Kunci dan keluar"
               className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg px-3 py-2 text-xs sm:text-sm font-medium text-accent hover:bg-card"
             >
@@ -453,7 +743,6 @@ export function PrivateVaultPage() {
         </div>
       </header>
 
-      {/* Multi-select action bar */}
       {selectMode && selectedIds.length > 0 && (
         <div className="bg-card border-b border-border px-4 sm:px-6 py-2.5">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
@@ -486,7 +775,22 @@ export function PrivateVaultPage() {
       )}
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Folders Grid */}
+        <UploadManagerPanel
+          tasks={uploadTasks}
+          onCancel={handleCancelUpload}
+          onRetry={(id) => void handleRetryUpload(id)}
+          onClearFinished={() =>
+            setUploadTasks((prev) =>
+              prev.filter(
+                (t) =>
+                  t.stage !== 'completed' &&
+                  t.stage !== 'failed' &&
+                  t.stage !== 'cancelled'
+              )
+            )
+          }
+        />
+
         {childFolders.length > 0 && (
           <section className="space-y-3">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
@@ -523,7 +827,10 @@ export function PrivateVaultPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDeleteFolderTarget(folder)}
+                      onClick={() => {
+                        setDeleteFolderCascadeConfirm(false);
+                        setDeleteFolderTarget(folder);
+                      }}
                       aria-label={`Hapus folder ${folder.name}`}
                       className="p-1.5 rounded-lg text-text-secondary hover:text-accent hover:bg-bg"
                     >
@@ -536,7 +843,6 @@ export function PrivateVaultPage() {
           </section>
         )}
 
-        {/* Items Grid */}
         <section className="space-y-3">
           {isLoading ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
@@ -580,6 +886,8 @@ export function PrivateVaultPage() {
                         <img
                           src={item.thumbnailUrl}
                           alt={item.metadata.name}
+                          decoding="async"
+                          loading="lazy"
                           className="w-full h-full object-cover"
                         />
                       ) : (
@@ -649,10 +957,12 @@ export function PrivateVaultPage() {
         </section>
       </main>
 
-      {/* Fullscreen Viewer */}
+      {/* Fullscreen Viewer with GPU-friendly fade/slide transition */}
       {viewerIndex !== null && activeViewerItem && viewerMeta && (
         <div
-          className="fixed inset-0 z-50 bg-black/90 text-white flex flex-col"
+          className={`fixed inset-0 z-50 bg-black/90 text-white flex flex-col transition-opacity duration-200 ${
+            viewerVisible ? 'opacity-100' : 'opacity-0'
+          }`}
           role="dialog"
           aria-modal="true"
           aria-label="Penampil item privat"
@@ -727,12 +1037,32 @@ export function PrivateVaultPage() {
             )}
 
             {viewerMeta.mimeType.startsWith('image/') && viewerBlobUrl ? (
-              <img
-                src={viewerBlobUrl}
-                alt={viewerMeta.name}
-                style={{ transform: `scale(${viewerZoom})` }}
-                className="max-w-full max-h-full object-contain transition-transform duration-150"
-              />
+              <div className="absolute inset-4 flex items-center justify-center pointer-events-none">
+                {viewerPreviousUrl && (
+                  <img
+                    src={viewerPreviousUrl}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    style={{ transform: `scale(${viewerZoom})` }}
+                    className={`absolute max-w-full max-h-full object-contain transition-opacity duration-200 ease-in-out motion-reduce:transition-none ${
+                      viewerPhotoTransitioning ? 'opacity-0' : 'opacity-100'
+                    }`}
+                  />
+                )}
+                <img
+                  key={viewerSlideKey}
+                  src={viewerBlobUrl}
+                  alt={viewerMeta.name}
+                  decoding="async"
+                  style={{ transform: `scale(${viewerZoom})` }}
+                  className={`absolute max-w-full max-h-full object-contain transition-opacity duration-200 ease-in-out motion-reduce:transition-none ${
+                    viewerPreviousUrl && !viewerPhotoTransitioning
+                      ? 'opacity-0'
+                      : 'opacity-100'
+                  }`}
+                />
+              </div>
             ) : (
               <div className="text-center space-y-3 p-6 rounded-card bg-white/10 max-w-sm">
                 <FileIcon className="w-12 h-12 mx-auto" />
@@ -762,6 +1092,34 @@ export function PrivateVaultPage() {
           </div>
         </div>
       )}
+
+      {/* Exit Vault Confirmation Dialog */}
+      <Dialog
+        open={exitConfirmOpen}
+        onClose={() => setExitConfirmOpen(false)}
+        title="Keluar dari Ruang Privasi?"
+      >
+        <p className="text-sm text-text-secondary mb-4">
+          Jika Anda keluar, sesi Ruang Privasi akan langsung dikunci dan
+          membutuhkan password untuk membukanya kembali.
+        </p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setExitConfirmOpen(false)}
+            className="px-4 py-2 rounded-xl border border-border text-sm font-medium hover:bg-bg"
+          >
+            Tetap di Ruang Privasi
+          </button>
+          <button
+            type="button"
+            onClick={() => handleLockAndClear(true)}
+            className="px-4 py-2 rounded-xl bg-accent text-accent-text text-sm font-semibold"
+          >
+            Keluar dari Ruang Privasi
+          </button>
+        </div>
+      </Dialog>
 
       {/* Create / Rename Folder Dialog */}
       <Dialog
@@ -807,32 +1165,83 @@ export function PrivateVaultPage() {
         </form>
       </Dialog>
 
-      {/* Delete Folder Dialog */}
+      {/* 3-Option Delete Folder Dialog */}
       <Dialog
         open={deleteFolderTarget !== null}
-        onClose={() => setDeleteFolderTarget(null)}
+        onClose={() => {
+          setDeleteFolderTarget(null);
+          setDeleteFolderCascadeConfirm(false);
+        }}
         title="Hapus Folder?"
       >
-        <p className="text-sm text-text-secondary mb-4">
-          Folder <strong>{deleteFolderTarget?.name}</strong> akan dihapus. Item
-          di dalamnya tidak akan terhapus dan akan dipindahkan ke folder induk.
-        </p>
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setDeleteFolderTarget(null)}
-            className="px-4 py-2 rounded-xl border border-border text-sm font-medium"
-          >
-            Batal
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleConfirmDeleteFolder()}
-            className="px-4 py-2 rounded-xl bg-accent text-accent-text text-sm font-semibold"
-          >
-            Hapus Folder
-          </button>
-        </div>
+        {deleteFolderTarget && !deleteFolderCascadeConfirm ? (
+          <div className="space-y-4">
+            <p className="text-sm text-text-secondary">
+              Pilih bagaimana Anda ingin menangani isi di dalam folder{' '}
+              <strong>{deleteFolderTarget.name}</strong>:
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleMoveFolderContentsAndDelete()}
+                className="w-full text-left rounded-xl border border-border bg-bg hover:border-accent-secondary p-3 transition-colors"
+              >
+                <div className="text-sm font-semibold text-text">
+                  Pindahkan seluruh isi ke folder sebelumnya
+                </div>
+                <div className="text-xs text-text-secondary mt-0.5">
+                  Folder dihapus, seluruh file dan subfolder dipindahkan ke induknya.
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDeleteFolderCascadeConfirm(true)}
+                className="w-full text-left rounded-xl border border-border bg-bg hover:border-accent p-3 transition-colors"
+              >
+                <div className="text-sm font-semibold text-accent">
+                  Hapus permanen beserta seluruh isinya
+                </div>
+                <div className="text-xs text-text-secondary mt-0.5">
+                  Folder, seluruh subfolder, dan seluruh file di dalamnya akan dihapus.
+                </div>
+              </button>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDeleteFolderTarget(null)}
+                className="px-4 py-2 rounded-xl border border-border text-sm font-medium"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <p className="text-sm text-text-secondary">
+              Konfirmasi akhir: seluruh file dan subfolder di dalam{' '}
+              <strong>{deleteFolderTarget?.name}</strong> akan dihapus permanen
+              dan tidak dapat dikembalikan.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteFolderCascadeConfirm(false)}
+                className="px-4 py-2 rounded-xl border border-border text-sm font-medium"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteFolderPermanentCascade()}
+                className="px-4 py-2 rounded-xl bg-accent text-accent-text text-sm font-semibold"
+              >
+                Ya, Hapus Permanen
+              </button>
+            </div>
+          </div>
+        )}
       </Dialog>
 
       {/* Rename Item Dialog */}

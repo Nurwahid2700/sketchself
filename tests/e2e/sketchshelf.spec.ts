@@ -33,10 +33,14 @@ test.describe('SketchShelf End-to-End Flows', () => {
       (window as Window & { __SKETCHSHELF_VAULT_IDLE_MS__?: number }).__SKETCHSHELF_VAULT_IDLE_MS__ = 1500;
     });
 
-    // --- ALUR A: Pengguna baru (Onboarding) ---
+    // --- ALUR A: Pengguna baru (Welcome Screen + Onboarding) ---
     await page.goto('/');
     await expect(
       page.getByRole('heading', { name: 'Selamat Datang di SketchShelf' })
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Mulai Sekarang' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Amankan Ruang Kerja Lokal' })
     ).toBeVisible();
 
     const secretPass = 'uji-sketsa-2026';
@@ -111,7 +115,7 @@ test.describe('SketchShelf End-to-End Flows', () => {
     await page.getByRole('button', { name: 'Ganti nama modul-kubus' }).click();
     await page.getByLabel('Judul Baru').fill('Modul Kubus Lanjut');
     await page.getByRole('button', { name: 'Simpan' }).click();
-    await expect(page.getByText('Modul Kubus Lanjut')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Modul Kubus Lanjut', exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'Hapus Modul Kubus Lanjut' }).click();
     await expect(page.getByText(/1 selipan visual yang juga akan ikut terhapus/)).toBeVisible();
@@ -142,21 +146,45 @@ test.describe('SketchShelf End-to-End Flows', () => {
     await page.getByRole('button', { name: 'Ya', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Galeri Privat' })).toBeVisible();
 
-    // Create folder & upload private file
+    // Create folder, enter folder, upload private file, & test exit confirmation
     await page.getByRole('button', { name: 'Folder Baru' }).click();
     await page.getByLabel('Nama Folder').fill('Referensi Rahasia');
     await page.getByRole('button', { name: 'Simpan' }).click();
     await expect(page.getByText('Referensi Rahasia')).toBeVisible();
 
+    // Enter folder and upload multiple files with Upload Manager
+    await page.getByRole('button', { name: 'Referensi Rahasia', exact: true }).click();
+    const vaultInput = page.locator('input[type="file"][aria-label="Unggah file ke ruang privat"]');
+    await vaultInput.setInputFiles([
+      { name: 'ref-1.txt', mimeType: 'text/plain', buffer: Buffer.from('sketsa-1') },
+      { name: 'ref-2.txt', mimeType: 'text/plain', buffer: Buffer.from('sketsa-2') },
+    ]);
+    await expect(page.getByText('ref-1.txt')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('ref-2.txt')).toBeVisible({ timeout: 10000 });
+
+    // Back to root of vault & test 3-option folder deletion (move contents to parent)
+    await page.getByRole('button', { name: 'Naik ke folder induk' }).click();
+    await page.getByRole('button', { name: 'Hapus folder Referensi Rahasia' }).click();
+    await expect(page.getByRole('heading', { name: 'Hapus Folder?' })).toBeVisible();
+    await page.getByRole('button', { name: /Pindahkan seluruh isi ke folder sebelumnya/ }).click();
+    await expect(page.getByText('ref-1.txt')).toBeVisible();
+
+    // Test exit confirmation dialog (cancel stays in Vault)
+    await page.getByRole('button', { name: 'Kunci dan keluar' }).click();
+    await expect(page.getByRole('heading', { name: 'Keluar dari Ruang Privasi?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Tetap di Ruang Privasi' }).click();
+    await expect(page.getByRole('heading', { name: 'Galeri Privat' })).toBeVisible();
+
     // Test auto-lock after 1.5s accelerated idle timer
     await page.waitForTimeout(2000);
     await expect(page.getByRole('heading', { name: 'Sesi Terkunci' })).toBeVisible();
-    await expect(page.getByText('Referensi Rahasia')).toHaveCount(0);
+    await expect(page.getByText('ref-1.txt')).toHaveCount(0);
     await page.getByRole('button', { name: 'Kembali ke Rak Buku' }).click();
 
-    // --- ALUR E: Backup Export ---
+    // --- ALUR E: Backup Export & Storage Info ---
     await page.getByRole('link', { name: 'Pengaturan' }).click();
     await expect(page.getByRole('heading', { name: 'Pengaturan' })).toBeVisible();
+    await expect(page.getByText('Rincian Data SketchShelf')).toBeVisible();
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: /Ekspor Cadangan/ }).click();
     const download = await downloadPromise;

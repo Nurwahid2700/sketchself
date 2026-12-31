@@ -9,6 +9,7 @@ import {
   createEncryptedVaultFolder,
   decryptVaultItemBlob,
   deleteVaultFolder,
+  deleteVaultFolderWithContents,
   deleteVaultItemsById,
   listDecryptedVaultFolders,
   listDecryptedVaultItems,
@@ -94,6 +95,63 @@ describe('Private Vault encrypted operations integration', () => {
 
     await deleteVaultItemsById([uploaded.id], testDb);
     expect(await listDecryptedVaultItems(f2.id, dek, testDb)).toHaveLength(0);
+
+    await testDb.delete();
+  });
+
+  it('supports cascade folder deletion removing nested subfolders and items safely, and tracks upload stages & abort', async () => {
+    const parent = await createEncryptedVaultFolder('Induk', null, dek, testDb);
+    const child = await createEncryptedVaultFolder('Subfolder', parent.id, dek, testDb);
+
+    await uploadEncryptedVaultFile(
+      new Blob(['a'], { type: 'text/plain' }),
+      'a.txt',
+      parent.id,
+      dek,
+      testDb
+    );
+    await uploadEncryptedVaultFile(
+      new Blob(['b'], { type: 'text/plain' }),
+      'b.txt',
+      child.id,
+      dek,
+      testDb
+    );
+
+    const stages: string[] = [];
+    await uploadEncryptedVaultFile(
+      new Blob(['c'], { type: 'text/plain' }),
+      'c.txt',
+      null,
+      dek,
+      testDb,
+      { onStage: (stage) => stages.push(stage) }
+    );
+    expect(stages).toContain('reading');
+    expect(stages).toContain('encrypting');
+    expect(stages).toContain('saving');
+    expect(stages).toContain('completed');
+
+    // Cancelled upload leaves no database record
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      uploadEncryptedVaultFile(
+        new Blob(['aborted'], { type: 'text/plain' }),
+        'aborted.txt',
+        null,
+        dek,
+        testDb,
+        { signal: controller.signal }
+      )
+    ).rejects.toThrow();
+    expect(await listDecryptedVaultItems(null, dek, testDb)).toHaveLength(1);
+
+    // Cascade delete removes parent, child, and both files
+    const res = await deleteVaultFolderWithContents(parent.id, testDb);
+    expect(res.deletedFolders).toBe(2);
+    expect(res.deletedItems).toBe(2);
+    expect(await listDecryptedVaultFolders(dek, testDb)).toHaveLength(0);
 
     await testDb.delete();
   });

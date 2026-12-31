@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
 import { BookOpen, Settings, WifiOff } from 'lucide-react';
+import { SketchShelfLogo } from '@/components/ui/SketchShelfLogo';
 
 interface AppShellProps {
   children: ReactNode;
@@ -39,9 +40,7 @@ export function AppShell({ children }: AppShellProps) {
       {/* Desktop light sidebar */}
       <aside className="hidden md:flex md:w-56 md:flex-col md:shrink-0 border-r border-border bg-card/60 p-4">
         <div className="flex items-center gap-2.5 px-2 py-2 mb-6">
-          <div className="w-8 h-8 rounded-lg bg-accent text-accent-text flex items-center justify-center font-bold text-sm">
-            S
-          </div>
+          <SketchShelfLogo size={34} className="shrink-0" />
           <div>
             <div className="font-bold text-base leading-tight">SketchShelf</div>
             <div className="text-[11px] text-text-secondary">Ruang Belajar</div>

@@ -19,7 +19,11 @@ import {
   type BackupValidationSummary,
   type RestoreStrategy,
 } from '@/backup/backupService';
-import { updateSettings } from '@/db/repositories/settingsRepository';
+import {
+  getStorageBreakdown,
+  type StorageBreakdown,
+} from '@/features/settings/storageStats';
+import { getSettings, updateSettings } from '@/db/repositories/settingsRepository';
 import { formatBytes } from '@/lib/format';
 import { Dialog } from '@/components/ui/Dialog';
 import { useToast } from '@/components/feedback/Toast';
@@ -36,35 +40,27 @@ export function SettingsPage() {
     useState<BackupValidationSummary | null>(null);
   const [restoreStrategy, setRestoreStrategy] =
     useState<RestoreStrategy>('replace');
+  const [lastBackupAt, setLastBackupAt] = useState<number | null>(null);
 
-  const [storageInfo, setStorageInfo] = useState<{
-    usage: number | null;
-    quota: number | null;
-    persisted: boolean | null;
-    supported: boolean;
-  }>({
-    usage: null,
-    quota: null,
+  const [storageInfo, setStorageInfo] = useState<StorageBreakdown>({
+    booksBytes: 0,
+    insertsBytes: 0,
+    vaultBytes: 0,
+    otherBytes: 0,
+    sketchShelfTotalBytes: 0,
+    originUsageBytes: null,
+    originQuotaBytes: null,
     persisted: null,
     supported: typeof navigator !== 'undefined' && 'storage' in navigator,
-  });
+  } as unknown as StorageBreakdown);
 
   const refreshStorageInfo = useCallback(async () => {
-    if (typeof navigator === 'undefined' || !('storage' in navigator)) return;
-    try {
-      const [estimate, persisted] = await Promise.all([
-        navigator.storage.estimate?.() ?? Promise.resolve(undefined),
-        navigator.storage.persisted?.() ?? Promise.resolve(null),
-      ]);
-      setStorageInfo({
-        usage: typeof estimate?.usage === 'number' ? estimate.usage : null,
-        quota: typeof estimate?.quota === 'number' ? estimate.quota : null,
-        persisted,
-        supported: true,
-      });
-    } catch {
-      // Ignore storage estimate errors on restricted browsers
-    }
+    const [breakdown, settings] = await Promise.all([
+      getStorageBreakdown(),
+      getSettings(),
+    ]);
+    setStorageInfo(breakdown);
+    setLastBackupAt(settings.lastBackupAt ?? null);
   }, []);
 
   useEffect(() => {
@@ -97,6 +93,8 @@ export function SettingsPage() {
     setIsExporting(true);
     try {
       const blob = await exportBackupZip();
+      await updateSettings({ lastBackupAt: Date.now() });
+      await refreshStorageInfo();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -154,10 +152,15 @@ export function SettingsPage() {
   };
 
   const usagePercent =
-    storageInfo.usage !== null &&
-    storageInfo.quota !== null &&
-    storageInfo.quota > 0
-      ? Math.min(100, Math.round((storageInfo.usage / storageInfo.quota) * 100))
+    storageInfo.originUsageBytes !== null &&
+    storageInfo.originQuotaBytes !== null &&
+    storageInfo.originQuotaBytes > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (storageInfo.originUsageBytes / storageInfo.originQuotaBytes) * 100
+          )
+        )
       : null;
 
   const themeOptions: Array<{
@@ -263,12 +266,17 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {storageInfo.supported && storageInfo.usage !== null && storageInfo.quota !== null && (
+        {storageInfo.storageApiSupported &&
+        storageInfo.originUsageBytes !== null &&
+        storageInfo.originQuotaBytes !== null ? (
           <div className="space-y-2 rounded-xl bg-bg border border-border p-3.5 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-text-secondary">Terpakai</span>
+              <span className="text-text-secondary">
+                Total Origin (Estimasi Browser)
+              </span>
               <span className="font-semibold">
-                {formatBytes(storageInfo.usage)} / {formatBytes(storageInfo.quota)}
+                {formatBytes(storageInfo.originUsageBytes)} /{' '}
+                {formatBytes(storageInfo.originQuotaBytes)}
                 {usagePercent !== null ? ` (${usagePercent}%)` : ''}
               </span>
             </div>
@@ -285,11 +293,63 @@ export function SettingsPage() {
             {usagePercent !== null && usagePercent >= 80 && (
               <p className="text-accent flex items-center gap-1.5 pt-1">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>Kapasitas penyimpanan mendekati batas. Buat cadangan sekarang.</span>
+                <span>
+                  Kapasitas penyimpanan mendekati batas. Buat cadangan sekarang.
+                </span>
               </p>
             )}
           </div>
+        ) : (
+          <p className="text-xs text-text-secondary rounded-xl bg-bg border border-border p-3">
+            Browser ini tidak mendukung estimasi kuota penyimpanan (`StorageManager API`).
+          </p>
         )}
+
+        <div className="rounded-xl bg-bg border border-border p-3.5 text-xs space-y-1.5">
+          <div className="flex items-center justify-between font-semibold text-text pb-1 border-b border-border">
+            <span>Rincian Data SketchShelf</span>
+            <span>{formatBytes(storageInfo.sketchShelfTotalBytes)}</span>
+          </div>
+          <div className="flex items-center justify-between text-text-secondary">
+            <span>Buku PDF & sampul</span>
+            <span className="text-text font-medium">
+              {formatBytes(storageInfo.booksBytes)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-text-secondary">
+            <span>Selipan & catatan visual</span>
+            <span className="text-text font-medium">
+              {formatBytes(storageInfo.insertsBytes)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-text-secondary">
+            <span>Ruang Privat (terenkripsi)</span>
+            <span className="text-text font-medium">
+              {formatBytes(storageInfo.vaultBytes)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-text-secondary">
+            <span>Indeks teks & palet warna</span>
+            <span className="text-text font-medium">
+              {formatBytes(storageInfo.otherBytes)}
+            </span>
+          </div>
+          <p className="text-[11px] text-text-secondary pt-1">
+            Catatan: Kuota browser bersifat estimasi dan tidak dijamin permanen.
+            Selalu simpan salinan cadangan `.zip` secara berkala.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-text-secondary">
+            Cadangan terakhir:{' '}
+            <span className="font-medium text-text">
+              {lastBackupAt
+                ? new Date(lastBackupAt).toLocaleString('id-ID')
+                : 'Belum pernah dicatat'}
+            </span>
+          </div>
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-text-secondary">

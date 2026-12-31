@@ -236,6 +236,32 @@ export function ReaderPage() {
     };
   }, [controlsVisible, scheduleHideControls]);
 
+  const handleBackToLibrary = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (book) {
+      try {
+        await saveReadingProgress(book.id, currentPage, zoom);
+      } catch {
+        // Ignore progress save errors on exit
+      }
+      latestProgressRef.current = null;
+    }
+    let origin = '/';
+    try {
+      origin = sessionStorage.getItem('sketchshelf_reader_origin') || '/';
+    } catch {
+      // Ignore sessionStorage restrictions.
+    }
+    if (window.history.length > 1 && window.history.state?.idx > 0) {
+      navigate(-1);
+    } else {
+      navigate(origin, { replace: true });
+    }
+  }, [book, currentPage, navigate, zoom]);
+
   const revealControls = () => {
     setControlsVisible(true);
     scheduleHideControls();
@@ -408,6 +434,19 @@ export function ReaderPage() {
         readerDark ? 'bg-[#171614] text-[#F2EFEA]' : 'bg-bg text-text'
       }`}
     >
+      {/* Persistent subtle back pill when reader controls auto-hide */}
+      {!controlsVisible && (
+        <button
+          type="button"
+          onClick={() => void handleBackToLibrary()}
+          aria-label="Kembali ke Rak Buku"
+          className="fixed top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full bg-card/85 backdrop-blur border border-border px-3 py-1.5 text-xs font-medium text-text shadow-soft hover:bg-card transition-colors"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Rak Buku</span>
+        </button>
+      )}
+
       {/* Top reader bar */}
       <header
         className={`fixed top-0 inset-x-0 z-30 transition-all duration-200 ${
@@ -420,11 +459,12 @@ export function ReaderPage() {
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => navigate('/')}
+              onClick={() => void handleBackToLibrary()}
               aria-label="Kembali ke Rak Buku"
-              className="p-2 rounded-xl hover:bg-bg text-text transition-colors shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl hover:bg-bg text-text transition-colors shrink-0 text-sm font-medium"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">Kembali</span>
             </button>
             <h1 className="text-sm sm:text-base font-semibold truncate text-text">
               {book.title}

@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useIdleLock } from '@/hooks/useIdleLock';
+import { DEFAULT_VAULT_IDLE_MS, useIdleLock } from '@/hooks/useIdleLock';
 
 describe('useIdleLock', () => {
   beforeEach(() => {
@@ -42,5 +42,25 @@ describe('useIdleLock', () => {
       window.dispatchEvent(new Event('pagehide'));
     });
     expect(onLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the two-minute default and only locks on visibility change when hidden', () => {
+    const onLock = vi.fn();
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    hidden.mockReturnValue(false);
+    renderHook(() => useIdleLock(true, onLock));
+
+    expect(DEFAULT_VAULT_IDLE_MS).toBe(120_000);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(onLock).not.toHaveBeenCalled();
+
+    hidden.mockReturnValue(true);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(onLock).toHaveBeenCalledTimes(1);
+    hidden.mockRestore();
   });
 });

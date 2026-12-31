@@ -391,6 +391,74 @@ export async function generateDummySketchGuidePdf(): Promise<{
   return { pdfBlob, searchEntries };
 }
 
+export async function generateDummyCoverBlob(): Promise<Blob | null> {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 640;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Textured warm sketchbook cover
+  ctx.fillStyle = '#2A2622';
+  ctx.fillRect(0, 0, 480, 640);
+
+  // Subtle cloth spine on the left
+  ctx.fillStyle = '#B8502F';
+  ctx.fillRect(0, 0, 38, 640);
+  ctx.fillStyle = '#1E1B18';
+  ctx.fillRect(38, 0, 3, 640);
+
+  // Cream inset art-journal frame
+  ctx.strokeStyle = '#6F6A63';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(64, 48, 376, 544);
+
+  // Minimal geometric studio emblem
+  ctx.strokeStyle = '#E58A66';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(252, 220, 56, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#86B5A2';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.ellipse(252, 220, 56, 20, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(252, 150);
+  ctx.lineTo(252, 290);
+  ctx.stroke();
+
+  // Title typography
+  ctx.fillStyle = '#FAF8F5';
+  ctx.font = 'bold 30px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('PANDUAN', 252, 355);
+  ctx.fillText('SKETSA DASAR', 252, 395);
+
+  ctx.fillStyle = '#A8A29A';
+  ctx.font = '15px sans-serif';
+  ctx.fillText('Art Journal & Latihan Studio', 252, 434);
+
+  ctx.fillStyle = '#86B5A2';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('EDISI STUDIO • 12 HALAMAN', 252, 545);
+
+  return new Promise<Blob | null>((resolve) => {
+    canvas.toBlob(
+      (blob) => {
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(blob);
+      },
+      'image/jpeg',
+      0.9
+    );
+  });
+}
+
 export async function ensureDummyBookExists(): Promise<Book> {
   const existing = await getDummyBook();
   if (existing) {
@@ -398,13 +466,15 @@ export async function ensureDummyBookExists(): Promise<Book> {
   }
 
   const { pdfBlob, searchEntries } = await generateDummySketchGuidePdf();
-  let coverBlob: Blob | null = null;
-  try {
-    const pdf = await openPdfDocumentFromBlob(pdfBlob);
-    coverBlob = await renderPageToBlob(pdf, 1, 420);
-    await pdf.destroy();
-  } catch {
-    coverBlob = null;
+  let coverBlob: Blob | null = await generateDummyCoverBlob();
+  if (!coverBlob) {
+    try {
+      const pdf = await openPdfDocumentFromBlob(pdfBlob);
+      coverBlob = await renderPageToBlob(pdf, 1, 420);
+      await pdf.destroy();
+    } catch {
+      coverBlob = null;
+    }
   }
 
   const bookId = createUuid();
